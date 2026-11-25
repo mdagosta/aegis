@@ -42,13 +42,8 @@ host key on the same disk: it still keeps the key out of the vault's own user an
 
 ## C. Doing the job
 
-Add a scratch scope to `/etc/aegis/policy.toml` so a read can be tried, then `systemctl restart aegis-vault`
-(the policy is read at start):
-
-```
-[scope."aegis/selfcheck"]
-allow_users = ["root"]
-```
+`etc/aegis/policy.toml` has a scratch scope for this, `aegis/selfcheck`, readable by root, so a read can
+be tried.
 
 | Check | Command | Expect |
 |---|---|---|
@@ -77,7 +72,7 @@ Each should stop the vault with a clear message, not serve. `journalctl -u aegis
 |---|---|---|
 | Wrong master key | keep a copy of `/etc/credstore.encrypted/aegis-master-key`, replace it with the encryption of a different `keygen` key, start | refused before serving (key id or canary mismatch), no audit row written. Put the original back |
 | Group-writable policy | `chmod g+w /etc/aegis/policy.toml`, start | refuses the policy. `chmod g-w` after |
-| Group-writable store dir | `chmod g+rx,g+w /var/lib/aegis-vault` | refuses the directory. Restore `0700` |
+| Group-writable store dir | `chmod 0770 /var/lib/aegis-vault`, start, then `ls -ld` it | starts normally, and the directory is `0700` again: systemd resets it to `StateDirectoryMode=` before the vault runs (seen on icarus, systemd 255). The vault's own check is what covers it outside systemd |
 | Bad policy | add a user that doesn't exist | refuses, naming it; also what `aegis-vault check-policy` reports |
 
 Then start it with everything restored, and re-run B's "Reached ready".
@@ -92,7 +87,7 @@ Then start it with everything restored, and re-run B's "Reached ready".
 
 ## F. Clean up
 
-Remove the `aegis/selfcheck` entry from the policy and restart. Its versions and audit rows stay in the
+Remove the `aegis/selfcheck` scope from `etc/aegis/policy.toml` and `make install-vault` (it restarts the vault). Its versions and audit rows stay in the
 store, since nothing is ever overwritten or removed: say so when loading the real secrets, so nobody
 wonders about them. If a throwaway VM was used, delete it.
 

@@ -279,7 +279,7 @@ allow_users = ["aegis-run"]
 
     #[test]
     fn shipped_example_is_valid() {
-        let text = include_str!("../../../etc/aegis/policy.toml");
+        let text = include_str!("../../../etc/aegis/policy.example.toml");
         let policy = Policy::parse(text, &accounts()).unwrap();
         assert_eq!(policy.admin_role(998), Some(AdminRole::Full));
         assert_eq!(policy.admin_role(997), Some(AdminRole::WriteOnly));

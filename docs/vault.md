@@ -9,7 +9,7 @@ The secrets daemon: how it works, its API, and how to run it. The why is in `pla
 | `aegis-vault` | `crates/aegis-vault/src/main.rs` | `serve` (the daemon), `keygen`, `check-policy` |
 | `aegis-vault-admin` | `crates/aegis-vault/src/bin/` | CLI for `admin.sock`: set, generate, delete, rollback, list, audit |
 | Python client | `clients/python/aegis_vault.py` | `fetch_scope(scope)` over `read.sock`, stdlib only |
-| Policy | `etc/aegis/policy.toml` | example; installed at `/etc/aegis/policy.toml` |
+| Policy | `etc/aegis/policy.toml` | icarus's; installed at `/etc/aegis/policy.toml`. `policy.example.toml` has every role |
 | Unit, users | `etc/systemd/aegis-vault.service`, `etc/sysusers.d/aegis-vault.conf` | hardened unit, `Type=notify` |
 | Sidecar image | `etc/docker/aegis-vault/` | `make vault-image` on the Mac: the vault beside another project's dev container |
 
@@ -167,21 +167,17 @@ How it fits:
 
 ### Prod (Phase 3)
 
-1. Users and groups: install `etc/sysusers.d/aegis-vault.conf`, run `systemd-sysusers`. Add each app's
-   user to `aegis-clients`, and aegis-web's user (and later `aegis-infra`) to `aegis-admin`.
-2. Policy: install `etc/aegis/policy.toml` as `/etc/aegis/policy.toml` (root, 0644), edited for the box.
-   `aegis-vault check-policy` shows what it resolves to.
-3. Master key, as root:
-   ```
-   aegis-vault keygen --out /root/aegis-master-key
-   systemd-creds encrypt --name=aegis-master-key /root/aegis-master-key \
-       /etc/credstore.encrypted/aegis-master-key
-   ```
-   Copy the key into 1Password, then `shred -u /root/aegis-master-key`.
-4. Unit: install `etc/systemd/aegis-vault.service`, then `systemctl enable --now aegis-vault`.
-   Between 4 and 5, run through `vault-unit-check.md` (the unit has only been read, not run, on a real
-   systemd box).
-5. Load secrets: `sudo aegis-vault-admin set epiphyte/prod DATABASE_URL`, typed or piped (`op read ... |`).
+1. Build and install, on icarus, as yourself (each root step asks sudo): `make build-release`, then
+   `make install-vault`. That installs the binaries in `/usr/local/bin`, the users and groups
+   (`etc/sysusers.d/aegis-vault.conf`), the policy (`etc/aegis/policy.toml`, checked against the box's users
+   first) and the unit, and restarts the vault if it's running. Run it again for every change: the policy
+   is changed in the repo, never on the box. Add each app's user to `aegis-clients`, and aegis-web's user
+   (and later `aegis-infra`) to `aegis-admin`.
+2. Master key, once: `make install-vault-key` (refuses if there's one already). Copy
+   `/root/aegis-master-key` into 1Password, then `sudo shred -u /root/aegis-master-key`.
+3. Start: `sudo systemctl enable --now aegis-vault`. The first time, run through `vault-unit-check.md`
+   before and after this (the unit has only been read, not run, on a real systemd box).
+4. Load secrets: `sudo aegis-vault-admin set epiphyte/prod DATABASE_URL`, typed or piped (`op read ... |`).
    A piped value loses one trailing newline.
 
 The vault refuses to start if its run directory, its store's directory, or its policy (file or directory)

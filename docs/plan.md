@@ -22,7 +22,7 @@ crates/aegis-infra/     later (Phase 4)
 crates/aegis-web/       later (Phase 6)
 crates/aegis-runner/    later (Phase 7)
 clients/python/         aegis_vault.py, stdlib only; apps vendor a copy
-etc/aegis/              example policy.toml
+etc/aegis/              icarus's policy.toml, and an example with every role
 etc/systemd/            hardened units
 etc/sysusers.d/         users and groups for the units
 deny.toml               cargo-deny policy (make deny)
@@ -90,7 +90,7 @@ Small, few crates, `#![forbid(unsafe_code)]`. tokio + axum 0.8 over `UnixListene
 
 File modes are the outer fence; the real check is the peer uid (`SO_PEERCRED`) against policy on every request, so a wrong group or mode can't open anything. A uid the policy doesn't know on a socket gets 403 for every request, malformed ones included, so it learns nothing about routes or names. The daemon gives each socket its group (`[sockets]` in the policy), so its user needs both groups (`SupplementaryGroups=` in the unit).
 
-**Policy** (`/etc/aegis/policy.toml`, root-owned, example in `etc/aegis/`). User names resolve to uids at startup; restart after changing users or policy.
+**Policy** (`/etc/aegis/policy.toml`, root-owned, installed from `etc/aegis/policy.toml` by `make install-vault`; example with every role in `etc/aegis/policy.example.toml`). User names resolve to uids at startup; restart after changing users or policy.
 ```toml
 [admin]
 full = ["aegis", "root"]        # aegis-web, and the break-glass CLI via sudo
@@ -378,7 +378,7 @@ Open: managed Postgres major version (container uses 16); confirm Google sign-in
    - [x] Example policy, systemd unit, `make vault-dev`, `make build-release`, `cargo-deny`/`cargo-audit` targets.
    - [x] zig in the dev container image, so `make build-release` runs.
    - [x] Sidecar image for other projects' dev containers: `make vault-image`, `etc/docker/aegis-vault/`, `docs/vault.md` "In a dev container".
-   - [ ] Try the unit on a real systemd box (`docs/vault-unit-check.md`).
+   - [x] Try the unit on a real systemd box (`docs/vault-unit-check.md`): done on icarus.
    - [ ] epiphyte side (in epiphyte, not here): vendor the client, `secret_store.py` replaces the `secrets.py` symlink.
 3. **Vault on prod.** Users, units, `systemd-creds` master key. Load existing secrets with the CLI. Switch prod off `secrets.py`, then delete it.
 4. **aegis-infra, read-only.** `pull` and `plan` for Cloudflare and DigitalOcean, tokens via `op run`. Matches `etc/cloudflare/` output. Inventory of the R2 bucket (see "Assets").

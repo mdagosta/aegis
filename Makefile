@@ -31,15 +31,59 @@ deny: ## Dependencies: advisories, licenses, bans, sources (cargo-deny, deny.tom
 audit: ## Dependencies: known vulnerabilities in Cargo.lock (cargo-audit)
 	cargo audit --deny warnings
 
-# Static binaries for icarus (x86_64, 1 CPU: too small to build Rust). zig is the C compiler and linker
-# (SQLite is C), so no cross toolchain is needed. Copy them to icarus from the Mac host (make deploy, later).
+# Static x86_64 musl binaries for icarus. SQLite is C, so the build needs a C compiler for musl: zig
+# (cargo-zigbuild, in the dev image) where it's installed, else musl-gcc (apt install musl-tools), which
+# is how icarus builds its own (about 3 minutes there).
 RELEASE_TARGET := x86_64-unknown-linux-musl
 RELEASE_BINS := aegis-vault aegis-vault-admin
+RELEASE_DIR := target/$(RELEASE_TARGET)/release
 
-build-release: ## Static x86_64 musl release binaries (cargo-zigbuild) in target/x86_64-unknown-linux-musl/release
-	@command -v zig >/dev/null || { echo "zig is not installed: see the Dockerfile's zig note"; exit 1; }
-	cargo zigbuild --locked --release --target $(RELEASE_TARGET) $(addprefix --bin ,$(RELEASE_BINS))
-	@cd target/$(RELEASE_TARGET)/release && ls -l $(RELEASE_BINS) && sha256sum $(RELEASE_BINS)
+build-release: ## Static x86_64 musl release binaries (zig, else musl-gcc) in target/x86_64-unknown-linux-musl/release
+	@if command -v zig >/dev/null; then \
+		cargo zigbuild --locked --release --target $(RELEASE_TARGET) $(addprefix --bin ,$(RELEASE_BINS)); \
+	elif command -v musl-gcc >/dev/null; then \
+		CC_x86_64_unknown_linux_musl=musl-gcc cargo build --locked --release --target $(RELEASE_TARGET) \
+			$(addprefix --bin ,$(RELEASE_BINS)); \
+	else echo "neither zig nor musl-gcc: see the Dockerfile's zig note, or apt install musl-tools"; exit 1; fi
+	@cd $(RELEASE_DIR) && ls -l $(RELEASE_BINS) && sha256sum $(RELEASE_BINS)
+
+# Install the vault on icarus (docs/vault.md, "Prod"): binaries, users, the policy (etc/aegis/policy.toml,
+# always: the repo's copy is the policy, so change it here, not on the box) and the unit. Run as yourself,
+# not with sudo: each step that needs root asks sudo, and nothing is built as root (make build-release
+# first). The policy is checked as root's 0644 copy (a checkout's own may be group-writable, which the vault
+# refuses), against the box's users, before it replaces the old one. A running vault is restarted to pick
+# everything up; one that isn't running is left stopped: systemctl enable --now aegis-vault (after
+# docs/vault-unit-check.md's section A, the first time).
+.PHONY: install-vault install-vault-key
+
+install-vault: ## Install the vault's binaries, users, policy and unit on icarus; restart it if running (uses sudo)
+	@[ "$$(id -u)" != 0 ] || { echo "run as yourself: each root step uses sudo"; exit 1; }
+	@for b in $(RELEASE_BINS); do \
+		[ -x $(RELEASE_DIR)/$$b ] || { echo "no $(RELEASE_DIR)/$$b: make build-release"; exit 1; }; done
+	sudo install -d -m 0755 -o root -g root /etc/sysusers.d
+	sudo install -m 0644 -o root -g root etc/sysusers.d/aegis-vault.conf /etc/sysusers.d/aegis-vault.conf
+	sudo systemd-sysusers
+	sudo install -m 0755 -o root -g root $(addprefix $(RELEASE_DIR)/,$(RELEASE_BINS)) /usr/local/bin/
+	sudo install -d -m 0755 -o root -g root /etc/aegis
+	sudo install -m 0644 -o root -g root etc/aegis/policy.toml /etc/aegis/policy.toml.new
+	sudo aegis-vault check-policy --policy /etc/aegis/policy.toml.new \
+		|| { sudo rm -f /etc/aegis/policy.toml.new; exit 1; }
+	sudo mv /etc/aegis/policy.toml.new /etc/aegis/policy.toml
+	sudo install -m 0644 -o root -g root etc/systemd/aegis-vault.service /etc/systemd/system/
+	sudo systemctl daemon-reload
+	sudo systemctl try-restart aegis-vault
+	@sha256sum $(addprefix /usr/local/bin/,$(RELEASE_BINS))
+
+# The master key as an encrypted credential. Refuses if one is already there. Leaves the plain key in
+# /root/aegis-master-key for copying into 1Password; then: sudo shred -u /root/aegis-master-key
+install-vault-key: ## Make the master key and its encrypted credential (once; uses sudo)
+	@if sudo test -e /etc/credstore.encrypted/aegis-master-key; then \
+		echo "/etc/credstore.encrypted/aegis-master-key exists: not replacing it"; exit 1; fi
+	sudo aegis-vault keygen --out /root/aegis-master-key
+	sudo systemd-creds encrypt --name=aegis-master-key /root/aegis-master-key \
+		/etc/credstore.encrypted/aegis-master-key
+	sudo chmod 0600 /etc/credstore.encrypted/aegis-master-key
+	@echo "Copy /root/aegis-master-key into 1Password, then: sudo shred -u /root/aegis-master-key"
 
 # The vault as a sidecar image for other projects' dev containers (docs/vault.md, "In a dev container").
 # On the Mac host, where docker is. Builds this checkout's working tree; the image is labelled with its

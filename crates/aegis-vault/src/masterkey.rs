@@ -2,7 +2,9 @@
 //!
 //! In production, systemd decrypts it (`LoadCredentialEncrypted=aegis-master-key:...`) into
 //! `$CREDENTIALS_DIRECTORY/aegis-master-key`, readable only by the service. In dev, `--master-key <file>`.
-//! Either way the file must not be readable or writable by group or others.
+//! A `--master-key` file must be 0600 or tighter. systemd makes the credential 0440 (the service's own
+//! group may read it), inside a directory only the service can reach, so for the credential group read is
+//! allowed; group write, or any access for others, is still refused.
 
 use std::fmt;
 use std::fs::OpenOptions;
@@ -31,14 +33,31 @@ impl fmt::Display for KeyFileError {
 
 impl std::error::Error for KeyFileError {}
 
+/// A master key file, and where it came from: that decides which modes it may have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFile {
+    /// `--master-key <file>`: 0600 or tighter.
+    Flag(PathBuf),
+    /// The systemd credential: 0440 or tighter.
+    Credential(PathBuf),
+}
+
+impl KeyFile {
+    pub fn path(&self) -> &Path {
+        match self {
+            KeyFile::Flag(path) | KeyFile::Credential(path) => path,
+        }
+    }
+}
+
 /// The key file to read: `--master-key` if given, else the systemd credential.
 pub fn key_path(
     flag: Option<&Path>,
     credentials_directory: Option<&Path>,
-) -> Result<PathBuf, KeyFileError> {
+) -> Result<KeyFile, KeyFileError> {
     match (flag, credentials_directory) {
-        (Some(path), _) => Ok(path.to_owned()),
-        (None, Some(dir)) => Ok(dir.join(CREDENTIAL_NAME)),
+        (Some(path), _) => Ok(KeyFile::Flag(path.to_owned())),
+        (None, Some(dir)) => Ok(KeyFile::Credential(dir.join(CREDENTIAL_NAME))),
         (None, None) => Err(KeyFileError(format!(
             "no master key: pass --master-key <file>, or run under systemd with \
              LoadCredentialEncrypted={CREDENTIAL_NAME}:..."
@@ -46,8 +65,9 @@ pub fn key_path(
     }
 }
 
-/// Read a master key file: 64 hex characters, mode 0600 or tighter.
-pub fn read_key_file(path: &Path) -> Result<MasterKey, KeyFileError> {
+/// Read a master key file: 64 hex characters, mode 0600 or tighter (0440 for the systemd credential).
+pub fn read_key_file(key_file: &KeyFile) -> Result<MasterKey, KeyFileError> {
+    let path = key_file.path();
     let fail = |what: String| KeyFileError(format!("master key {}: {what}", path.display()));
     let mut file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
     let meta = file.metadata().map_err(|e| fail(e.to_string()))?;
@@ -55,10 +75,19 @@ pub fn read_key_file(path: &Path) -> Result<MasterKey, KeyFileError> {
         return Err(fail("not a file".to_owned()));
     }
     let mode = meta.permissions().mode() & 0o7777;
-    if mode & 0o077 != 0 {
-        return Err(fail(format!(
-            "mode is {mode:o}; it must not be readable or writable by group or others (chmod 600)"
-        )));
+    match key_file {
+        KeyFile::Flag(_) if mode & 0o077 != 0 => {
+            return Err(fail(format!(
+                "mode is {mode:o}; it must not be readable or writable by group or others (chmod 600)"
+            )));
+        }
+        KeyFile::Credential(_) if mode & 0o037 != 0 => {
+            return Err(fail(format!(
+                "mode is {mode:o}; a credential must not be writable by group, or readable or writable \
+                 by others"
+            )));
+        }
+        _ => {}
     }
     // A key file is 65 bytes; refuse anything much bigger before reading it.
     if meta.len() > 1024 {
@@ -121,13 +150,13 @@ mod tests {
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_eq!(meta.len(), 65);
-        let a = read_key_file(&path).unwrap();
-        let b = read_key_file(&path).unwrap();
+        let a = read_key_file(&KeyFile::Flag(path.clone())).unwrap();
+        let b = read_key_file(&KeyFile::Flag(path.clone())).unwrap();
         assert_eq!(Keys::derive(&a).kek_id(), Keys::derive(&b).kek_id());
         let again = keygen(&path).unwrap_err();
         assert!(again.0.contains("refusing to overwrite"), "{again}");
         // The refused keygen left the key alone.
-        let c = read_key_file(&path).unwrap();
+        let c = read_key_file(&KeyFile::Flag(path.clone())).unwrap();
         assert_eq!(Keys::derive(&a).kek_id(), Keys::derive(&c).kek_id());
     }
 
@@ -138,11 +167,31 @@ mod tests {
         keygen(&path).unwrap();
         for mode in [0o640, 0o604, 0o660, 0o644] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-            let err = read_key_file(&path).unwrap_err();
+            let err = read_key_file(&KeyFile::Flag(path.clone())).unwrap_err();
             assert!(err.0.contains("must not be readable"), "{mode:o}: {err}");
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(read_key_file(&path).is_ok());
+        assert!(read_key_file(&KeyFile::Flag(path.clone())).is_ok());
+    }
+
+    #[test]
+    fn credential_modes() {
+        // systemd makes a credential 0440: allowed for the credential, never for --master-key.
+        let dir = TempDir::new("credmode");
+        let path = dir.path().join("aegis-master-key");
+        keygen(&path).unwrap();
+        let credential = KeyFile::Credential(path.clone());
+        for mode in [0o400, 0o440, 0o600, 0o640] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(read_key_file(&credential).is_ok(), "{mode:o}");
+        }
+        for mode in [0o460, 0o444, 0o404, 0o442, 0o660] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let err = read_key_file(&credential).unwrap_err();
+            assert!(err.0.contains("a credential must not"), "{mode:o}: {err}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440)).unwrap();
+        assert!(read_key_file(&KeyFile::Flag(path.clone())).is_err());
     }
 
     #[test]
@@ -151,21 +200,24 @@ mod tests {
         let path = dir.path().join("master.key");
         std::fs::write(&path, "not a key\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let err = read_key_file(&path).unwrap_err();
+        let err = read_key_file(&KeyFile::Flag(path.clone())).unwrap_err();
         assert!(err.0.contains("64 hex"), "{err}");
         // The error never contains the file's contents.
         assert!(!err.0.contains("not a key"));
-        assert!(read_key_file(&dir.path().join("missing")).is_err());
+        assert!(read_key_file(&KeyFile::Flag(dir.path().join("missing"))).is_err());
     }
 
     #[test]
     fn path_choice() {
         let flag = Path::new("/dev/key");
         let creds = Path::new("/run/credentials/aegis-vault.service");
-        assert_eq!(key_path(Some(flag), Some(creds)).unwrap(), flag);
+        assert_eq!(
+            key_path(Some(flag), Some(creds)).unwrap(),
+            KeyFile::Flag(flag.to_owned())
+        );
         assert_eq!(
             key_path(None, Some(creds)).unwrap(),
-            creds.join("aegis-master-key")
+            KeyFile::Credential(creds.join("aegis-master-key"))
         );
         assert!(key_path(None, None).is_err());
     }

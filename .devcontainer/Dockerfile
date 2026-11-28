@@ -17,10 +17,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/home/mdagosta/.cargo/bin:/home/mdagosta/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # python3 is for the vault's Python client and its tests (stdlib only). sqlite3 is for looking at a dev
-# vault.db (ciphertext only).
+# vault.db (ciphertext only). ripgrep is for emacs's projectile-ripgrep (C-c F). shellcheck checks the
+# shell scripts; strace shows what a running vault opens and calls.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ack build-essential ca-certificates curl emacs-nox git jq less openssh-server pkg-config procps \
-        python3 sqlite3 tig tmux unzip xz-utils \
+        python3 ripgrep shellcheck sqlite3 strace tig tmux unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # Ubuntu's image ships a user "ubuntu" at uid 1000; replace it with ours. No sudo: system changes go

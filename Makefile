@@ -1,4 +1,4 @@
-.PHONY: list build test test-python check fmt clean deny audit build-release
+.PHONY: list build test test-python check lint-sh fmt clean deny audit build-release
 
 list: ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -13,10 +13,15 @@ test: ## Run all tests (Rust, then the Python client's)
 test-python: ## Python client tests (stdlib only)
 	python3 -I -m unittest discover -s clients/python
 
-check: ## fmt check + clippy (warnings are errors) + all tests
+check: ## fmt check + clippy (warnings are errors) + shellcheck + all tests
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
+	$(MAKE) lint-sh
 	$(MAKE) test
+
+lint-sh: ## shellcheck every tracked shell script (*.sh)
+	@command -v shellcheck >/dev/null || { echo "shellcheck is not installed: rebuild the dev container (make dev-up)"; exit 1; }
+	git ls-files -z '*.sh' | xargs -0 shellcheck
 
 fmt: ## Format the code
 	cargo fmt --all

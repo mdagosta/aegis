@@ -363,6 +363,27 @@ Open: managed Postgres major version (container uses 16); confirm Google sign-in
 - aegis-web rejects requests without a valid session.
 - aegis-infra `apply` never deletes without `--delete`, never touches unowned resources, and never writes a secret anywhere but a vault (no stdout, logs or files).
 
+## Adversarial test
+
+Once the vault is set up and epiphyte reads from it (end of Phase 3), a real attempt to get secrets out,
+not a checklist of what should hold:
+
+- `/vet-changes` over the whole vault (all of `crates/aegis-vault`, the unit, the policy and the Python
+  client, not one branch's diff), with the adversarial agent given the job of getting a value out.
+- A live attempt on a box set up like icarus, holding decoy secrets: a throwaway VM first; on icarus
+  itself only with decoys loaded, never with the real values in reach. From each place an attacker could
+  stand, try to read a value or change what the vault serves:
+  - a user with no groups; a user in `aegis-clients` but not in the policy; `www-data` (the allowed reader)
+    reaching another scope; a member of `aegis-admin` trying to read a value back
+  - around the sockets: a fake socket or run directory, a connection held open or flooded, malformed and
+    oversized requests, a pid reused between connect and the `/proc` cmdline read
+  - around the daemon: `/proc/<pid>` (environ, mem, maps), ptrace, core dumps, swap, the journal and the
+    audit rows, the credential under `/run/credentials`
+  - around the files: `vault.db` and its WAL, the encrypted master key and the host key it's sealed with,
+    the policy, backups of `/etc` and `/var/lib`
+- Every way in that works becomes a fix and a test in "Tests that guard the promises"; every way that's
+  accepted (root can read everything, for one) is written down in `docs/vault.md` as a known limit.
+
 ## Phases
 
 1. **Dev container** (epiphyte). See "Dev containers" steps. After this, no dev work on icarus.
@@ -378,9 +399,9 @@ Open: managed Postgres major version (container uses 16); confirm Google sign-in
    - [x] Example policy, systemd unit, `make vault-dev`, `make build-release`, `cargo-deny`/`cargo-audit` targets.
    - [x] zig in the dev container image, so `make build-release` runs.
    - [x] Sidecar image for other projects' dev containers: `make vault-image`, `etc/docker/aegis-vault/`, `docs/vault.md` "In a dev container".
-   - [x] Try the unit on a real systemd box (`docs/vault-unit-check.md`): done on icarus.
+   - [x] Try the unit on a real systemd box (`docs/vault-unit-check.md`): done on icarus, Nov 25; the test store was wiped Nov 27, so the real one (key in 1Password) starts empty.
    - [ ] epiphyte side (in epiphyte, not here): vendor the client, `secret_store.py` replaces the `secrets.py` symlink.
-3. **Vault on prod.** Users, units, `systemd-creds` master key. Load existing secrets with the CLI. Switch prod off `secrets.py`, then delete it.
+3. **Vault on prod.** Users, units, `systemd-creds` master key. Load existing secrets with the CLI. Switch prod off `secrets.py`, then delete it. Then the adversarial test (see "Adversarial test").
 4. **aegis-infra, read-only.** `pull` and `plan` for Cloudflare and DigitalOcean, tokens via `op run`. Matches `etc/cloudflare/` output. Inventory of the R2 bucket (see "Assets").
 5. **aegis-infra apply.** Reissue the origin certificates into the vault and remove the tracked keys from git; make the Authenticated Origin Pulls CA and client certificate; `site-assets` bucket, manifests and the cleanup (see "Assets"); rotate DB passwords and API tokens through the APIs into the vault (the old values have been read into AI sessions). Retire `etc/cloudflare/`.
 6. **aegis-web.** SSH-tunnel access, passkey login, secrets pages, audit page.
